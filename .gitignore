@@ -1,0 +1,10 @@
+# 本机运行时状态（每台机器自己生成，不进仓库）
+data/state.json
+data/switch-history.json
+data/learned.json
+data/model-groups.json
+data/panel-ui.json
+data/logs/
+logs/
+.backup/
+.todo.md

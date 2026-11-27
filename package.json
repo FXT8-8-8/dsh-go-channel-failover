@@ -1,0 +1,76 @@
+{
+  "name": "local-channel-failover",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "渠道自动切换",
+      "en": "Channel Failover"
+    },
+    "icon": "fork",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "open-failover",
+          "label": {
+            "zh": "渠道",
+            "en": "Channels"
+          },
+          "icon": "fork",
+          "effect": {
+            "type": "open",
+            "page": "panel:failover"
+          }
+        }
+      ],
+      "composer.strip": [
+        {
+          "id": "served",
+          "icon": "warning"
+        }
+      ],
+      "panels": [
+        {
+          "id": "failover",
+          "title": {
+            "zh": "渠道自动切换",
+            "en": "Channel Failover"
+          },
+          "icon": "fork",
+          "placement": [
+            "session.tab",
+            "features",
+            "chat.panel"
+          ]
+        }
+      ]
+    }
+  },
+  "files": [
+    "lib",
+    "logs",
+    "data",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "description": "在引擎进程内运行额度耗尽自动切渠道网关；面板里手动勾选恢复渠道。",
+  "keywords": [
+    "dsh-go",
+    "dsh-go-plugin",
+    "failover",
+    "channel",
+    "quota"
+  ],
+  "license": "MIT"
+}
