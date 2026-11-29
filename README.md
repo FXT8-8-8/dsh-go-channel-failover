@@ -1,4 +1,9 @@
-# local-channel-failover（渠道自动切换）
+# local-channel-failover（渠道自动切换）· 已并入模型管理
+
+> **2026-11-29 起弃用**：本插件已整体并入 [dsh-go-model-organizer](https://github.com/FXT8-8-8/dsh-go-model-organizer) 0.3.0，
+> 作为模型管理面板「渠道」区里的**渠道切换**二级界面。请只装模型管理那一个；
+> 两个一起装会同时拦截模型请求、各维护一份摘除状态，导致重复切换与状态错乱。
+> 停用旧包：从 profile 的 `dsh.profile.bundles` 去掉 `local-channel-failover` 后重启引擎。
 
 dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道，用户不用重发。
 
@@ -32,6 +37,16 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 | 模型清单 | `ctx.llm.listModels(provider)` | 未注册渠道会 throw，try/catch 记 unknown |
 | 配置兜底 | `$DSH_HOME/profiles/web/cordis.patch.yml` | 仅在引擎接口不可用时启用，并 `[providers] 引擎接口不可用` 日志报警 |
 | 引擎注入渠道 | 配置里没有、引擎给的 | 标 `liveOnly`，作为渠道池处理 |
+
+## 余额巡检（DeepSeek Account，v0.1.4）
+
+「账号」页的充值余额 + 赠送余额（引擎服务 `deepseekAccount.getBalance`，与用量面板同源）合计 ≤ 0 时，
+把 `deepseek-account` **整条渠道**摘除——池渠道也不豁免：余额是账号级的，不在池里逐个模型撞 402。
+
+- 启动（服务就绪）查一次；发消息时按 5 分钟缓存复查；摘除后每 10 分钟复查，充值 > 0 自动回池。
+- 接口读不到（未登录 / 报错）返回 null，**不据此摘除**；只动余额类记录，不碰密钥失效等人工恢复项。
+- 面板「渠道状态」表把 DeepSeek Account 也列出来，说明列直接显示真实余额（可为负，如 `-¥3.50`），
+  ≤ 0 红点、> 0 绿点，不拼恢复时间文字。
 
 ## 模型声明三态
 
