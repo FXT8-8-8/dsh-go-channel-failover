@@ -14,3 +14,8 @@ lib/*.bak-*
 
 # 应急备份快照
 *.bak-*
+
+# 本机渠道配置（含渠道ID，属本机信息，不进仓库）
+data/chain.json
+data/channels.json
+data/routing.json
