@@ -1,6 +1,6 @@
 {
   "name": "local-channel-failover",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": false,
   "type": "module",
   "main": "lib/index.js",
@@ -62,7 +62,7 @@
     "cordis.patch.yml",
     "README.md"
   ],
-  "description": "已并入 dsh-go-model-organizer 0.3.0（渠道切换二级界面），请勿单独安装",
+  "description": "在引擎进程内运行额度耗尽自动切渠道网关；面板里手动勾选恢复渠道。",
   "keywords": [
     "dsh-go",
     "dsh-go-plugin",

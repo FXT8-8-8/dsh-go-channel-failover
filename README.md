@@ -1,9 +1,4 @@
-# local-channel-failover（渠道自动切换）· 已并入模型管理
-
-> **2026-11-29 起弃用**：本插件已整体并入 [dsh-go-model-organizer](https://github.com/FXT8-8-8/dsh-go-model-organizer) 0.3.0，
-> 作为模型管理面板「渠道」区里的**渠道切换**二级界面。请只装模型管理那一个；
-> 两个一起装会同时拦截模型请求、各维护一份摘除状态，导致重复切换与状态错乱。
-> 停用旧包：从 profile 的 `dsh.profile.bundles` 去掉 `local-channel-failover` 后重启引擎。
+# local-channel-failover（渠道自动切换）
 
 dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道，用户不用重发。
 
@@ -38,7 +33,7 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 | 配置兜底 | `$DSH_HOME/profiles/web/cordis.patch.yml` | 仅在引擎接口不可用时启用，并 `[providers] 引擎接口不可用` 日志报警 |
 | 引擎注入渠道 | 配置里没有、引擎给的 | 标 `liveOnly`，作为渠道池处理 |
 
-## 余额巡检（DeepSeek Account，v0.1.4）
+## 余额巡检（DeepSeek Account 账号余额）
 
 「账号」页的充值余额 + 赠送余额（引擎服务 `deepseekAccount.getBalance`，与用量面板同源）合计 ≤ 0 时，
 把 `deepseek-account` **整条渠道**摘除——池渠道也不豁免：余额是账号级的，不在池里逐个模型撞 402。
@@ -80,7 +75,8 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 ```
 
 - 去重 key 统一为 `provider::normModel(model)`
-- 每次排序结果写 `data/failover.log`（候选池构成 + 每项所属层与声明等级）
+- 每次排序结果写日志（候选池构成 + 每项所属层与声明等级）
+- **并发竞速**：一次最多同时发 6 路候选请求（`RACE_CONCURRENCY`），第一个出正文的胜出、其余整段丢弃；下层候选在上层未出结果时立即补位，不让名额空等慢响应
 - **渠道池**（`liveOnly`，配置外注入）：双向隔离——从池出发只在池内按模型清单顺序换模型（切完一圈即停），普通渠道也不会切到池
 
 ## 渠道池（liveOnly）
@@ -88,7 +84,7 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 「不在 dsh-go 渠道配置里」的渠道（引擎/插件注入，如聚合源）按渠道池处理：
 
 - 模型清单在**发消息那一刻**才向引擎要（`ensurePoolModels`），启动时零预拉
-- 池内失败按模型摘除（60 秒短冷却），按清单顺序推进，不跨渠道
+- 池内失败按模型摘除（30 秒短冷却），按清单顺序推进，不跨渠道
 - 池内临时失败也写回 `model/selection`（App 选择器看到真实模型），但起点固定用户原选
 - 用户手动换模型时更新起点
 - 全部模型试过才升级为整条渠道摘除（清单未就绪时永不升级）
@@ -111,6 +107,9 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 | 10 | 地区受限 | region / unsupported country / 403 / 无权限 / 需要授权 / star 仓库 | switch+冷却 | 渠道 |
 | 11 | 上游过载 | `overloaded_error` / 5xx / server busy / upstream error | switchTemp | 渠道 |
 | 12 | 网络故障 | ECONNRESET/ETIMEDOUT/DNS/证书/TLS/fetch failed/超时 | switchTemp | 渠道 |
+| 13 | 上游拒绝（兜底） | 其余 400–499（如 max_tokens 越界、路径 404） | switch+冷却 | 模型 |
+
+> 第 13 类是兜底：落在 400–499 但匹配不上前面任何一类时，按「该模型在此渠道不可用」处理，5 分钟内不再重撞同一组合。以前这类会被判 `pass` 原样放行，导致每轮新消息都重撞同一个必然失败的上游。
 
 **额度恢复策略（看上游措辞，不写死站点）**：
 
@@ -139,9 +138,9 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 
 ## 日志
 
-- 目录 `data/logs/`，按天一个文件 `failover-YYYYMMDD.log`
+- 目录 `logs/`（插件根目录，与状态数据 `data/` 分开），按天一个文件 `failover-YYYYMMDD.log`
 - 保留 7 天（写日志时顺手清理过期），单文件超 2MB 自动改名滚动
-- 排查入口：`[start]`（起点与候选顺序）、`[fail]`（渠道/模型/状态码/判定动作/原文）、`[dead]`（摘除原因与恢复时间）、`[switch]`、`[reflect]`、`[models]`、`[options]`
+- 排查入口：`[start]`（起点与候选顺序）、`[fail]`（渠道/模型/状态码/判定动作/原文）、`[dead]`（摘除原因与恢复时间）、`[switch]`、`[reflect]`、`[models]`、`[options]`、`[view]`（弹窗渠道集合变化）
 
 ## 面板
 
