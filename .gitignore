@@ -4,6 +4,7 @@ data/switch-history.json
 data/learned.json
 data/model-groups.json
 data/panel-ui.json
+data/notify.json
 data/logs/
 logs/
 .backup/

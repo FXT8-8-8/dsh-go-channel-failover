@@ -343,6 +343,46 @@ Loomy 根本不认识这个模型，必然失败；App 里表现为「已切换 
 - 探测通过即回池，失败按策略等下一轮；不区分"签到/充值"——探测比写死站点名单可靠
 - 内容审核拦截：立刻用中性内容（ping）自检，连 ping 都被拦 → 渠道整体摘除，不是输入问题
 
+## 系统通知（0.1.26，App 在后台或息屏时才发）
+
+切换发生在插件内部，用户没有操作。App 在前台亮屏时输入框上方那条长条就够了；
+但 App 退到后台、或者手机已经息屏，那条长条谁也看不见——用户回来只会发现模型变了，不知道为什么。
+
+- **什么时候发**：切换成功那一刻查一次设备状态。
+  `dumpsys power` 的 `mWakefulness` 不是 `Awake`（息屏 / 熄屏）→ 发；
+  前台 `topResumedActivity` 不是 `io.github.ccch1mneyyy.dsh_app`（后台）→ 发；
+  查询走 root 桥，一次往返约 0.2 秒，只在切换时查，不轮询。
+  拿不准（root 桥离线 / 超时 / 输出对不上）时**按发处理**——宁可多一条，也别让渠道被悄悄换掉却毫无记录。
+- **怎么发**：直连 App 自己起的手机桥（`/var/lib/dsh-app/phone/bridge.json` 的 unix socket），
+  调它的 `notify` 工具。通知归属 DSH Go、点一下回到 App，不依赖 root 权限，也不改 App 任何文件。
+- **文案结构**（系统通知栏最多显示三行，所以标题用了项目名，正文只留两行）：
+
+  ```
+  渠道插件能否走dshgo通知                    ← 标题：自动识别的项目名（会话标题；没起名退回工作目录名）
+  免费Token 已切换 → 签到－魔塔               ← 第一行：渠道变更（同名不写）
+  DeepSeek-V4-Flash 已切换 → bailu-2.8      ← 第二行：模型变更（同名不写）
+  ```
+- **渠道名自动识别**，不写死任何渠道：引擎 `listProviders`/`listConfigurableProviders` 的显示名 →
+  App「选择模型」目录的 `group.name` → `cordis.patch.yml` 的 `displayName` →
+  摘除记录 `state.json` 里存过的历史名 → 最后才退回 id。换机器、改渠道名都跟着变。
+- **去重**：同一会话 30 秒内最多一条；一次请求连切几次只留最新。
+- **开关**：面板顶部「✓ 切换时通知」，状态存在 `data/notify.json`；关掉只影响系统通知，App 内长条照常。
+- **写文件**：只写 `data/notify.json`（开关）。
+- **实测边界**（本机 Xiaomi / Android 17 / DSH Go 1.5.0）：
+
+  | 场景 | 结果 |
+  |---|---|
+  | App 前台亮屏 | 不发（长条已够用） |
+  | App 切后台、亮屏 | ✅ 发出并入栏 |
+  | 后台 + 息屏 15 秒 / 60 秒 / 120 秒 | ✅ 全部发出并入栏 |
+  | 刚熄屏 2 秒内 | ❌ 手机桥回「手机操控被系统中断（熄屏或无障碍断开）」 |
+
+  root 桥 `cmd notification post` 不可用：`shell` / uid 0 / uid 2000 的 `POST_NOTIFICATION` 都是 `ignore`，
+  `appops set` 改不动，命令只打印不回栏。所以只有手机桥这一条路。
+- **锁屏显示**：需要系统「锁屏显示通知」与「锁屏显示静默通知」都开
+  （`secure lock_screen_show_notifications`、`secure lock_screen_allow_private_notifications`、
+  `secure lock_screen_show_silent_notifications` 均为 1），否则通知只在解锁后可见。
+
 ## 日志
 
 - 目录 `logs/`（插件根目录，与状态数据 `data/` 分开），按天一个文件 `failover-YYYYMMDD.log`
