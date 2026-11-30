@@ -79,6 +79,156 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 - **并发竞速**：一次最多同时发 6 路候选请求（`RACE_CONCURRENCY`），第一个出正文的胜出、其余整段丢弃；下层候选在上层未出结果时立即补位，不让名额空等慢响应
 - **池↔池 / 普通渠道↔普通渠道**（0.1.9）：**两类互不干扰**，详见下节
 
+## 空流详细错误（0.1.13）
+
+空流不再是干巴巴一句「上游没有产出内容」，而是带上诊断信息（**全部中文**），
+面板「失败详情」和切换长条都能看到：
+
+```
+上游没有产出内容 · HTTP 200 · 响应类型=text/event-stream · 数据块=0 个 · 结束原因=stop · 用量=10
+上游没有产出内容 · 来源=引擎派发 · 返回片段=2 个 · 片段类型=reasoning-delta · 只有思考没有正文
+```
+
+可诊断的信号：HTTP 状态、响应类型、SSE 数据块数、是否「只有思考没有正文」、
+结束原因（finish_reason）、用量、以及前几条原始 chunk 片段。
+直连渠道（`streamChannel`）和引擎派发渠道（`dispatchChannel`）两条路都覆盖。
+
+## 连续空流会真正摘除整条池（0.1.13）
+
+0.1.12 的「连续空流判整池失效」只在运行时跳过剩余候选（`abandonGroup`），
+**没写进 `state.json`**——下一条消息又从这个池开始重试，每条都白等一轮。
+0.1.13 补上 `markDead(整条池, scope=channel)`，冷却到期自动探测回池；
+并用 `abandonedGroups` 保证只摘一次，在途的同组失败不会重复写记录。
+
+## 被摘的池不再从面板消失（0.1.25）
+
+**根因**：池渠道（today / workbuddy / codearts 这类引擎注入的渠道）不在
+`cordis.patch.yml` 配置里，只能靠 App「选择模型」目录（`modelCatalog()`）补进内存。
+而目录补齐只在用户打开弹窗时发生；引擎重启后初始化那次主动拉取又常在引擎就绪前
+静默失败。结果：重启后头一段时间 PROVIDERS 里只有 17 个配置渠道，
+面板「渠道池」表空缺，被摘的池要「过一会儿」才显示出来。
+
+0.1.25 的修法（四件套）：
+
+1. **每 20 秒主动拉目录**：池渠道进内存不再依赖用户打开弹窗。
+2. **摘除记录落盘 `pool` / `label` 字段**：渠道即使从目录里消失，
+   `isModelPool()` 也能从 state 反推它是池，面板照样列出这一行。
+   旧记录在目录同步时自动迁移补标记。
+3. **面板取并集**：`PROVIDERS 里的池 ∪ state 里被摘的池`；
+   普通渠道同样改成 `∪ state 渠道级记录`——被摘的渠道不整条消失，
+   状态列标红、说明写原因。未接入账号的池也只是标黄说明，不再藏掉。
+4. **失败详情排序**：渠道级（整条挂了）优先且按时间倒序——原来取
+   插入序前 12 条，一条渠道被摘后跟十几条模型级记录会把它挤到看不见。
+
+附带加固：
+
+- 整池摘除时同步清掉该渠道的模型级冗余记录（渠道级 isDead 命中后它们
+  不起作用，白占 `STATE_MAX_ENTRIES=200` 条数、刷屏失败详情）。
+- `state.json` 两代备份轮转（bak → bak2）：任何时刻至少保留一份
+  上一个已知良好版本；`readJsonWithRecovery` 三级回退。
+- `isDead()` 结果毫秒级缓存：目录过滤一次要判几十个渠道，原来每次都
+  对 state 做 O(n) 同族遍历；state 变更时缓存整体失效。
+- 删掉面板每 15 秒白算一遍的死代码 `rows`（定义了但从未 emit）。
+- `syncFromCatalog` 同步目录的模型清单进内存（之前只在新加渠道时取一次，
+  渠道加/减模型后面板的「N/M 个模型可用」长期与实际不符）。
+
+## 面板：普通渠道与渠道池分开（0.1.13）
+
+面板拆成两张表：**普通渠道** / **渠道池**，各自的红绿点、说明、恢复时间。
+显示的渠道与 App「选择模型」弹窗**保持一致**：弹窗用 `isDead(provider, null)`
+隐藏整条被摘的渠道，面板照搬同一判断——不自己造「没登录」之类的规则。
+被摘渠道的恢复仍在「失败详情」一节（从 state 全量读），功能没丢。
+
+## 池失效的判据（0.1.12）
+
+**池级强信号**（一出现就判整池失效，立刻放行下一个池，不用把该池剩下的模型试完）：
+
+| 信号 | 实测原文 |
+|---|---|
+| 所有账号均不可用 | `模型 X 所有账号均不可用` / `全部账号均被安全策略拦截（HTTP 403）` |
+| 登录态已过期 | `Today 登录态已过期：请把 Today App 挂小窗保持前台` |
+| 未配置凭据 | `未配置 Qoder PAT` / `no signed-in WorkBuddy account found` |
+| 模型不存在 / API 未发布 | `qoder: " (112/model_error)` / `The API does not exist or has not been published` |
+| 余额不足 | `Insufficient Balance` |
+| 网关 / 传输故障 | `502 Bad Gateway` / `sse transport error: terminated` / `fetch failed` / `上游异常` |
+| 账号被临时限制 | `检测到异常调用或非官方客户端访问，账号已临时限制使用` |
+
+**连续空流**（单独判据）：空流在池内是**成片**出现的——实测 WorkBuddy 32 连空流、
+Qoder 6/7/20 连空流、LobsterAI 14 连空流，说明空流是**池级**现象不是模型级。
+连续 3 次空流 → 判整池失效。
+
+**请求级错误**（**不判池死**，换池也没用）：
+
+- `Attachment object is missing.`
+- `Image request maxBytes must be a positive integer.`
+- `读取图片附件失败（sha256:...）`
+- `This operation was aborted`（用户取消）
+
+这类错误实测都是 200/500（不是 400/422），所以老逻辑认不出来，会被误当成池级失效——
+现在单独排除，既不切池也不判池死。
+
+**优化效果**：判整池失效时会**放弃该池剩余候选**并中止在途请求；
+池内并发上限 2（`POOL_GROUP_CONCURRENCY`），所以判死时最多浪费 2 个请求。
+实测池 A 的 10 个模型从「全部试完」降到「最多试 2 个」。
+
+## 面板：已接入过滤 + 失败原因（0.1.16）
+
+**渠道池只显示已接入（已登录）的渠道**：判据走引擎官方接口，不写死名字——
+
+1. `connection.rpc.call('/api', 'channel-pack', { method: 'provider.status' })`
+   → `accounts.enabled > 0` = 已接入（覆盖 CodeArts/WorkBuddy/Qoder/TRAE/Raccoon 等账号池渠道）；
+   channel-pack 里有模型目录但无账号（cline/zcode/gemini/officeace/accio/豆包）= 未接入，不显示。
+2. 不在 channel-pack 账号池的独立插件渠道（如 QwenWork）→ `llm.listModels()` 兜底，
+   能列出模型 = 已接入。
+
+状态缓存 30 秒，启动时拉一次 + 定时刷新。全部拿不到时不过滤（避免误杀）。
+
+**手动覆盖**（0.1.17）：引擎接口判断不准的渠道（如 Today AI 用自有登录、
+不在 channel-pack 账号池），可在 `data/channels.json` 里写
+`{ "<id>": { "loggedIn": true } }` 强制视为已接入；`false` 则强制隐藏。
+本机已给 `today` 配 `loggedIn:true`。
+
+**说明列统一口径**（0.1.23）：可用渠道一律显示「正常」，失败渠道只显示**失败原因**
+（余额不足/额度耗尽/上游无内容…），不再拼「N/N 模型」「已摘 N 个模型」「重试时间」。
+恢复时间在下方「失败详情」区，各司其职。DeepSeek Account 仍显示真实余额（¥0.00）。
+
+**诊断日志保留**（0.1.23）：`[iface-diag]` / `[names-diag]` / `[acct-diag]` /
+`[pool-diag]` / `[catalog]` 一次性输出，排查渠道清单与账号状态时看它们。
+
+## 渠道池 = 插件安装的渠道（0.1.14）
+
+**重新定义**：渠道池只认**插件安装的渠道**；引擎自带的供应商不算。
+
+引擎的 `listProviders()` 会把所有内置供应商（baseten / cerebras / google / nvidia /
+openai / deepseek …）都列出来，早先直接注入 PROVIDERS，导致面板渠道池里塞满
+`baseten`、`cerebras`、`cloudflare-ai-gateway` 这些无关项。
+
+判定只用 **dsh-go 引擎接口**，不读源码、不写死名字（换机器也准）：
+
+| 接口 | 语义 | 用途 |
+|---|---|---|
+| `listConfigurableProviders()` | 所有声明过的 provider；`declared=false` = 内置供应商 | 排除内置；`declared=true` 的插件渠道纳入 |
+| `listProviders()` | 已注册路由 | 补充名字 |
+
+所以（0.1.18 修正）：
+- 内置供应商（baseten/google/openai/deepseek…）：`declared=false`，排除
+- 插件渠道（含 Today AI 这种只在目录里、不在注册路由的）：`declared=true`，纳入
+- 未登录渠道（Gemini Code Assist/豆包/Accio/ZCode/OfficeACE）：由面板账号状态过滤（`provider.status`）
+  ——**不在这里按接口排除**，否则 Today AI 这种自有登录的也会被误删
+
+> 0.1.18 之前只认 `listProviders()`，导致 Today AI（能派发但不在注册路由）缺失。
+> 现在渠道池纳入所有 `declared=true` 的插件渠道，未登录的交给账号状态过滤。
+
+**0.1.22 关键修正**：实测本机 dsh-go 的 `llm.listProviders()` /
+`listConfigurableProviders()` **都返回 0 个**（`[iface-diag]` 证实），
+但 `sessionController.modelCatalog()` 能列出 App 实际显示的全部渠道。
+所以最终以 **modelCatalog 为准**补齐 PROVIDERS（引擎注入的 Today AI 等靠这里进来），
+`engineNames()` 只作补充。启动后主动拉一次 catalog（不等用户打开选模型弹窗），
+`syncProviders` 重解析配置时保留 catalog 补进来的渠道，不再被 `loadProviders()` 清空。
+
+`DeepSeek`（`deepseek-official`）和 `DeepSeek Account`（`deepseek-account`）是引擎内置账号渠道，
+不算渠道池——`channels.json` 标 `pool:false`，归到**普通渠道**一节。
+
 ## 池 ↔ 池 切换（0.1.9）
 
 **按类别隔离，池与普通渠道永不串线**：
@@ -109,6 +259,30 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 [group] pool:pool-y 整组失败 → 放行下一组
 [fail] 池Y / y1 ...
 ```
+
+## 目标池清单必须先拉（0.1.11）
+
+**建候选之前，先把所有候选池的模型清单拉到手**（`ensurePoolCatalogs`）。
+
+不拉清单的后果很隐蔽：池渠道是引擎注入的，配置里没有模型清单，
+没拉过清单的池 `models` 停在 `['*']` 通配 → `modelNameFor` 会**原样返回起点渠道的模型名**。
+
+实测症状：从 Qoder (中国版) 切到 Loomy (讯飞)，发过去的却是 Qoder 的 `qfmodel`——
+Loomy 根本不认识这个模型，必然失败；App 里表现为「已切换 → Loomy (讯飞)」，
+但**讯飞标签页里一个模型都没勾选**（实际服务的是个不存在的模型）。
+
+日志证据：
+
+```
+[race] 胜出 Loomy (讯飞) / qfmodel     ← 模型名是 Qoder 的，不是讯飞的
+[models] Loomy (讯飞) 本次请求读到 10 个模型   ← 这行只在起点池出现，目标池没拉
+```
+
+配套修的两处：
+1. `ensurePoolModels` 拉到清单后递增 `providersVersion`——候选缓存键带它，
+   不递增就会拿到「清单还是 `['*']`」时算出的旧候选。
+2. `ensurePoolCatalogs` 把**所有**池（不只起点池）的清单都拉到手，
+   否则「池 A → 池 B」时 B 的清单还是没有。
 
 
 ## 渠道池（liveOnly）
@@ -175,6 +349,19 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 - 保留 7 天（写日志时顺手清理过期），单文件超 2MB 自动改名滚动
 - 排查入口：`[start]`（起点与候选顺序）、`[fail]`（渠道/模型/状态码/判定动作/原文）、`[dead]`（摘除原因与恢复时间）、`[switch]`、`[reflect]`、`[models]`、`[options]`、`[view]`（弹窗渠道集合变化）
 
+## 切换长条
+
+- **状态条**：常驻显示本会话**实际服务渠道**，切换瞬间推一条 ⚠ 长条（≤24 字，超长轮播；原因取服务器原文第一句中文，名字实时读）
+- **「渠道」胶囊** → 面板
+
+长条原因取「**本轮第一个真实失败**」的结论（余额不足 / 今日额度用完 / 密钥失效 / 限流冷却…）。
+
+> 0.1.10 修的坑：一次请求可能连着试几十个候选（池内换模型 + 换池），
+> 原实现每次失败都覆盖原因，最后常停在「空流」这种没信息量的失败上，
+> 长条就只剩「已切换 → 某某」，看不到为什么切。
+> 现在保留第一个真实错误，空流不再覆盖它；直切（渠道已摘除）路径也会带上当初摘除的原因。
+> 实在取不到原因时兜底「渠道不可用」，长条不留空。
+
 ## 面板
 
 输入框上方入口：
@@ -183,13 +370,12 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 - **「渠道」胶囊** → 面板
 
 面板内容（5 个独立可折叠分区 + 顶部「刷新 / 全部恢复」）：
-
 1. 本会话实际渠道（渠道名 / 模型 / 切换时间）
 2. 模型链（实际生效顺序，含权重标注，链项可用状态）
-3. 渠道状态（表格：渠道 / 说明 / 状态，只列自定义渠道，红绿圆点）
+3. 渠道状态（表格：渠道 / 说明 / 状态，**池与普通渠道都列**，说明列标明「渠道池 / 普通渠道」；0.1.10 原来只列普通渠道，池被整条摘除后这张表里看不到痕迹）
 4. 模型分组（auto 分组展示，点多模型组可拆分写 user 覆盖）
 5. 失败详情（结论 + 错误码 + 服务器原文 90 字 + 恢复时间，点一行可恢复）
-6. 切换历史（最近 10 条，id 存历史、名字实时翻译）
+6. 切换历史（最近 **20** 条，说明列标明「池 ↔ 池 / 普通渠道 ↔ 普通渠道 / ⚠ 跨类切换」；0.1.10 原来只 10 条，一轮连切二十多个渠道会把关键记录挤掉）
 
 分区展开状态持久化在 `data/panel-ui.json`。
 
@@ -201,7 +387,7 @@ dsh-go 原生插件：额度耗尽时**在当前这条消息里**直接换渠道
 | `lib/adapter.js` | 消息/工具转换、SSE 解析 |
 | `data/chain.json` | 模型链顺序（可选 weight），按 mtime+size 实时重读，改完立即生效不用重启 |
 | `data/routing.json` | `sameFamily` 开关（默认 false），按 mtime+size 实时重读，改完立即生效不用重启 |
-| `data/channels.json` | 手动覆盖：`{ "<provider>": { "pool": true\|false } }` |
+| `data/channels.json` | 手动覆盖：`{ "<provider>": { "pool": true\|false, "loggedIn": true\|false, "quotaPolicy": "daily"\|"sticky" } }`。本机把 `deepseek-account`/`deepseek-official` 标成普通渠道（`pool:false`），给 `today` 标 `loggedIn:true`（自有登录、引擎接口判断不准） |
 | `data/state.json` | 摘除状态（渠道 id + 服务器原文，不存名字快照） |
 | `data/switch-history.json` | 切换历史（最近 50 条，只存 id） |
 | `data/learned.json` | unknown 渠道撞 model not found 的学习记录 |

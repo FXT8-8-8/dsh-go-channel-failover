@@ -11,7 +11,10 @@ logs/
 
 # 本地备份，不进仓库
 lib/*.bak-*
+data/*.bak
+data/*.bak2
 data/*.bak-*
+data/*.tmp-*
 
 # 本机渠道配置（含渠道 ID，属本机信息，不进仓库；模板见 examples/）
 data/chain.json
