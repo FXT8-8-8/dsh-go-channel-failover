@@ -1,0 +1,10 @@
+# 与 .gitignore 同一套本机状态/备份规则；files 白名单不会自动应用 .gitignore
+lib/*.bak-*
+lib/*.bak
+lib/*.tmp-*
+data/
+logs/
+.backup/
+.todo.md
+*.log
+*.tgz
