@@ -58,7 +58,8 @@
     }
   },
   "files": [
-    "lib",
+    "lib/index.js",
+    "lib/adapter.js",
     "cordis.patch.yml",
     "README.md"
   ],
