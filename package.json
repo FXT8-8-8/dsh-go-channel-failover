@@ -1,6 +1,6 @@
 {
   "name": "local-channel-failover",
-  "version": "0.1.51",
+  "version": "0.1.52",
   "private": false,
   "type": "module",
   "main": "lib/index.js",
